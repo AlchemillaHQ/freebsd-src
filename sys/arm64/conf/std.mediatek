@@ -12,6 +12,9 @@ device		uart_ns8250		# ns8250-type UART driver
 # MMC/SD/SDIO Card slot support
 device		mtk_msdc		# MediaTek SD/MMC controller
 
+# Watchdog and peripheral resets
+device		mt7986_wdt
+
 options 	FDT
 
 # DTBs
