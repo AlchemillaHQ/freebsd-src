@@ -45,6 +45,12 @@
 #include <net/if_media.h>
 #include <net/if_types.h>
 #include <net/if_var.h>
+#include <net/if_vlan_var.h>
+
+#include <netinet/in.h>
+#include <netinet/ip.h>
+#include <netinet/ip6.h>
+#include <netinet/tcp.h>
 
 #include <dev/clk/clk.h>
 #include <dev/fdt/fdt_common.h>
@@ -63,8 +69,9 @@
 
 #define	MTKETH_NMACS		2
 #define	MTKETH_TX_RING		1024
-#define	MTKETH_TX_MAXSEGS	16
-#define	MTKETH_TX_MAXSIZE	(MTKETH_TX_MAXSEGS * MCLBYTES)
+#define	MTKETH_TX_MAXSEGS	35	/* a 64 KB TSO frame in clusters */
+#define	MTKETH_TX_MAXSIZE	(IP_MAXPACKET + ETHER_HDR_LEN + \
+				    ETHER_VLAN_ENCAP_LEN)
 #define	MTKETH_TX_MINSEG	16	/* shortest segment TX DMA takes */
 #define	MTKETH_FQ_CNT		2048
 #define	MTKETH_FQ_PAGE		2048
@@ -560,6 +567,67 @@ mtketh_dma_stop(struct mtketh_softc *sc)
 
 /* --------------------------------------------------------- Transmit */
 
+/* Make the first len bytes contiguous and writable. */
+static struct mbuf *
+mtketh_pullup(struct mbuf *m, int len)
+{
+	if (!M_WRITABLE(m))
+		return (m_copyup(m, len, 0));
+	if (m->m_len < len)
+		return (m_pullup(m, len));
+	return (m);
+}
+
+/*
+ * For TSO the GDM takes the MSS from the TCP checksum field, where the
+ * stack left the pseudo-header sum; the hardware computes the checksums
+ * of the segments itself.
+ */
+static int
+mtketh_tso_setup(struct mbuf **mp)
+{
+	struct ether_header *eh;
+	struct ip *ip;
+	struct ip6_hdr *ip6;
+	struct tcphdr *th;
+	struct mbuf *m;
+	int off;
+
+	off = ETHER_HDR_LEN;
+	m = mtketh_pullup(*mp, off + sizeof(struct ip6_hdr));
+	if (m == NULL)
+		goto fail;
+	eh = mtod(m, struct ether_header *);
+	switch (ntohs(eh->ether_type)) {
+	case ETHERTYPE_IP:
+		ip = mtodo(m, off);
+		if (ip->ip_p != IPPROTO_TCP)
+			goto bad;
+		off += ip->ip_hl << 2;
+		break;
+	case ETHERTYPE_IPV6:
+		ip6 = mtodo(m, off);
+		if (ip6->ip6_nxt != IPPROTO_TCP)
+			goto bad;
+		off += sizeof(struct ip6_hdr);
+		break;
+	default:
+		goto bad;
+	}
+	m = mtketh_pullup(m, off + sizeof(struct tcphdr));
+	if (m == NULL)
+		goto fail;
+	th = mtodo(m, off);
+	th->th_sum = htons(m->m_pkthdr.tso_segsz);
+	*mp = m;
+	return (0);
+bad:
+	m_freem(m);
+fail:
+	*mp = NULL;
+	return (ENOBUFS);
+}
+
 /*
  * TX DMA must not be given a segment shorter than MTKETH_TX_MINSEG
  * bytes.  Of the clusters m_defrag() returns only the last one can be
@@ -598,10 +666,13 @@ mtketh_encap(struct mtketh_mac *mac, struct mbuf **mp)
 	bus_dma_segment_t segs[MTKETH_TX_MAXSEGS];
 	bus_dmamap_t map;
 	struct mbuf *m;
-	uint32_t txd5;
+	uint32_t txd5, txd6;
 	int error, first, i, last, nsegs, s;
 
 	MTKETH_ASSERT_LOCKED(sc);
+	if (((*mp)->m_pkthdr.csum_flags & CSUM_TSO) != 0 &&
+	    (error = mtketh_tso_setup(mp)) != 0)
+		return (error);
 	first = sc->tx_next;
 	map = sc->txbuf[first].map;
 	error = bus_dmamap_load_mbuf_sg(sc->txbuf_tag, map, *mp, segs, &nsegs,
@@ -648,8 +719,14 @@ mtketh_encap(struct mtketh_mac *mac, struct mbuf **mp)
 	bus_dmamap_sync(sc->txbuf_tag, map, BUS_DMASYNC_PREWRITE);
 
 	txd5 = 0;
-	if (((*mp)->m_pkthdr.csum_flags & MTKETH_CSUM_FEATURES) != 0)
+	if (((*mp)->m_pkthdr.csum_flags & (MTKETH_CSUM_FEATURES |
+	    CSUM_TSO)) != 0)
 		txd5 = TXD5_CSUM;
+	if (((*mp)->m_pkthdr.csum_flags & CSUM_TSO) != 0)
+		txd5 |= TXD5_TSO;
+	txd6 = 0;
+	if (((*mp)->m_flags & M_VLANTAG) != 0)
+		txd6 = TXD6_INS_VLAN | (*mp)->m_pkthdr.ether_vtag;
 	i = first;
 	last = first;
 	for (s = 0; s < nsegs; s++) {
@@ -658,9 +735,9 @@ mtketh_encap(struct mtketh_mac *mac, struct mbuf **mp)
 		d->txd1 = htole32((uint32_t)segs[s].ds_addr);
 		d->txd4 = htole32(TXD4_SWC | TXD4_QID(mac->id) |
 		    TXD4_FPORT(mac->id + 1));
-		/* Checksum offload applies to the whole frame. */
+		/* Checksums, TSO and the VLAN tag apply to the whole frame. */
 		d->txd5 = htole32(s == 0 ? txd5 : 0);
-		d->txd6 = 0;
+		d->txd6 = htole32(s == 0 ? txd6 : 0);
 		d->txd7 = 0;
 		d->txd8 = 0;
 		/* QDMA sets the owner bit again once it is done. */
@@ -820,7 +897,7 @@ mtketh_rxeof(struct mtketh_softc *sc, struct mbuf **heads)
 	struct mbuf *tails[MTKETH_NMACS];
 	struct mtketh_mac *mac;
 	struct mbuf *m;
-	uint32_t rxd2, rxd4;
+	uint32_t rxd2, rxd3, rxd4;
 	int done, i, len, port;
 
 	MTKETH_ASSERT_LOCKED(sc);
@@ -834,6 +911,7 @@ mtketh_rxeof(struct mtketh_softc *sc, struct mbuf **heads)
 		if ((rxd2 & RXD2_DONE) == 0)
 			break;
 		rmb();
+		rxd3 = le32toh(sc->rxd[i].rxd3);
 		rxd4 = le32toh(sc->rxd[i].rxd4);
 		len = RXD2_GET_PLEN0(rxd2);
 		port = RXD4_SPORT(rxd4);
@@ -861,6 +939,10 @@ mtketh_rxeof(struct mtketh_softc *sc, struct mbuf **heads)
 					m->m_pkthdr.csum_flags =
 					    CSUM_DATA_VALID | CSUM_PSEUDO_HDR;
 					m->m_pkthdr.csum_data = 0xffff;
+				}
+				if ((rxd2 & RXD2_VTAG) != 0) {
+					m->m_pkthdr.ether_vtag = RXD3_TCI(rxd3);
+					m->m_flags |= M_VLANTAG;
 				}
 				if_inc_counter(mac->ifp, IFCOUNTER_IPACKETS, 1);
 				if (tails[mac->id] == NULL)
@@ -976,6 +1058,26 @@ mtketh_gdm_forward(struct mtketh_softc *sc, int id, bool on)
 	MD4(sc, GDM_FWD_CFG(id), GDM_DST_MASK | GDM_ICS_EN | GDM_TCS_EN |
 	    GDM_UCS_EN, csum | GDM_STRP_CRC |
 	    (on ? GDM_DST_PDMA : GDM_DST_DROP));
+}
+
+/*
+ * Receive VLAN stripping is one switch for both GMACs; it is on while
+ * either interface has VLAN_HWTAGGING enabled.  The stack takes stripped
+ * tags (M_VLANTAG) on any interface.
+ */
+static void
+mtketh_vlan_strip(struct mtketh_softc *sc)
+{
+	uint32_t val;
+	int i;
+
+	val = 0;
+	for (i = 0; i < MTKETH_NMACS; i++) {
+		if (sc->mac[i] != NULL && (if_getcapenable(sc->mac[i]->ifp) &
+		    IFCAP_VLAN_HWTAGGING) != 0)
+			val = CDMP_EG_VLAN_STRIP;
+	}
+	WR4(sc, CDMP_EG_CTRL, val);
 }
 
 static void
@@ -1166,24 +1268,42 @@ mtketh_ioctl(if_t ifp, u_long cmd, caddr_t data)
 	case SIOCSIFCAP:
 		mask = (ifr->ifr_reqcap ^ if_getcapenable(ifp)) &
 		    (IFCAP_TXCSUM | IFCAP_TXCSUM_IPV6 | IFCAP_RXCSUM |
-		    IFCAP_RXCSUM_IPV6);
+		    IFCAP_RXCSUM_IPV6 | IFCAP_TSO4 | IFCAP_TSO6 |
+		    IFCAP_VLAN_HWTAGGING | IFCAP_VLAN_HWCSUM |
+		    IFCAP_VLAN_HWTSO);
 		/* One GDM setting checks both IPv4 and IPv6. */
 		if ((mask & (IFCAP_RXCSUM | IFCAP_RXCSUM_IPV6)) != 0)
 			mask |= IFCAP_RXCSUM | IFCAP_RXCSUM_IPV6;
 		if_togglecapenable(ifp, mask);
-		if_sethwassistbits(ifp, 0, MTKETH_CSUM_FEATURES);
+		/* TSO relies on the checksum insertion. */
+		if ((if_getcapenable(ifp) & IFCAP_TXCSUM) == 0)
+			if_setcapenablebit(ifp, 0, IFCAP_TSO4);
+		if ((if_getcapenable(ifp) & IFCAP_TXCSUM_IPV6) == 0)
+			if_setcapenablebit(ifp, 0, IFCAP_TSO6);
+		/*
+		 * vlan(4) uses VLAN_HWTSO even without VLAN_HWTAGGING, which
+		 * would hand us TSO frames with the tag in the data.
+		 */
+		if ((if_getcapenable(ifp) & IFCAP_VLAN_HWTAGGING) == 0)
+			if_setcapenablebit(ifp, 0, IFCAP_VLAN_HWTSO);
+		if_sethwassistbits(ifp, 0, MTKETH_CSUM_FEATURES | CSUM_TSO);
 		if ((if_getcapenable(ifp) & IFCAP_TXCSUM) != 0)
 			if_sethwassistbits(ifp,
 			    CSUM_IP | CSUM_TCP | CSUM_UDP, 0);
 		if ((if_getcapenable(ifp) & IFCAP_TXCSUM_IPV6) != 0)
 			if_sethwassistbits(ifp,
 			    CSUM_TCP_IPV6 | CSUM_UDP_IPV6, 0);
-		if ((mask & IFCAP_RXCSUM) != 0) {
-			MTKETH_LOCK(sc);
-			if (mac->running)
-				mtketh_gdm_forward(sc, mac->id, true);
-			MTKETH_UNLOCK(sc);
-		}
+		if ((if_getcapenable(ifp) & IFCAP_TSO4) != 0)
+			if_sethwassistbits(ifp, CSUM_IP_TSO, 0);
+		if ((if_getcapenable(ifp) & IFCAP_TSO6) != 0)
+			if_sethwassistbits(ifp, CSUM_IP6_TSO, 0);
+		MTKETH_LOCK(sc);
+		if ((mask & IFCAP_RXCSUM) != 0 && mac->running)
+			mtketh_gdm_forward(sc, mac->id, true);
+		if ((mask & IFCAP_VLAN_HWTAGGING) != 0)
+			mtketh_vlan_strip(sc);
+		MTKETH_UNLOCK(sc);
+		VLAN_CAPABILITIES(ifp);
 		break;
 	default:
 		error = ether_ioctl(ifp, cmd, data);
@@ -1252,10 +1372,15 @@ mtketh_mac_attach(struct mtketh_softc *sc, phandle_t node, int id)
 	if_setgetcounterfn(ifp, mtketh_get_counter);
 	if_setsendqlen(ifp, MTKETH_TX_RING - 1);
 	if_setsendqready(ifp);
-	if_setcapabilities(ifp, IFCAP_VLAN_MTU | IFCAP_TXCSUM |
-	    IFCAP_TXCSUM_IPV6 | IFCAP_RXCSUM | IFCAP_RXCSUM_IPV6);
+	if_setcapabilities(ifp, IFCAP_VLAN_MTU | IFCAP_VLAN_HWTAGGING |
+	    IFCAP_VLAN_HWCSUM | IFCAP_VLAN_HWTSO | IFCAP_TXCSUM |
+	    IFCAP_TXCSUM_IPV6 | IFCAP_RXCSUM | IFCAP_RXCSUM_IPV6 |
+	    IFCAP_TSO4 | IFCAP_TSO6);
 	if_setcapenable(ifp, if_getcapabilities(ifp));
-	if_sethwassist(ifp, MTKETH_CSUM_FEATURES);
+	if_sethwassist(ifp, MTKETH_CSUM_FEATURES | CSUM_TSO);
+	if_sethwtsomax(ifp, IP_MAXPACKET);
+	if_sethwtsomaxsegcount(ifp, MTKETH_TX_MAXSEGS);
+	if_sethwtsomaxsegsize(ifp, 0xffff);	/* TXD3_PLEN0 */
 	media = IFM_ETHER | IFM_FDX | IFM_2500_X;
 	if (mac->pause)
 		media |= IFM_ETH_RXPAUSE | IFM_ETH_TXPAUSE;
@@ -1530,7 +1655,6 @@ mtketh_attach(device_t dev)
 		mtketh_mdio_init(sc, mdio);
 	/* As MediaTek sets it up; frames without the special tag pass. */
 	MD4(sc, CDMQ_IG_CTRL, 0, CDMQ_STAG_EN);
-	WR4(sc, CDMP_EG_CTRL, 0);	/* VLAN tags stay in the frame */
 	for (i = 0; i < MTKETH_NMACS; i++) {
 		mtketh_gdm_forward(sc, i, false);
 		WR4(sc, MAC_MCR(i), MCR_FORCE_MODE);	/* link forced down */
@@ -1568,6 +1692,7 @@ mtketh_attach(device_t dev)
 		error = ENXIO;
 		goto fail;
 	}
+	mtketh_vlan_strip(sc);
 	MD4(sc, FE_RST_GL, 0, FE_RST_GL_PSE);
 	MD4(sc, FE_RST_GL, FE_RST_GL_PSE, 0);
 	mtketh_dma_start(sc);
