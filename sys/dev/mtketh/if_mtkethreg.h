@@ -63,7 +63,19 @@
 #define	 MIB_TX_BYTES		0x30	/* 64 bits, low word first */
 #define	 MIB_TX_FRAMES		0x38
 
-/* GMACs. */
+/* GMACs and the MDIO controller. */
+#define	MAC_PPSC		0x10000
+#define	 PPSC_MDC_CFG_SHIFT	24
+#define	 PPSC_MDC_CFG_MASK	(0x3fu << PPSC_MDC_CFG_SHIFT)
+#define	 PPSC_MDC_TURBO		(1u << 20)
+#define	MAC_PIAC		0x10004
+#define	 PIAC_ACCESS		(1u << 31)
+#define	 PIAC_REG_SHIFT		25
+#define	 PIAC_ADDR_SHIFT	20
+#define	 PIAC_CMD_WRITE		(1u << 18)
+#define	 PIAC_CMD_READ		(2u << 18)
+#define	 PIAC_START_C22		(1u << 16)
+#define	 PIAC_DATA_MASK		0xffff
 #define	MAC_MCR(id)		(0x10100 + (id) * 0x100)
 #define	 MCR_MAX_RX_2048	(3u << 24)
 #define	 MCR_IPG_CFG		((1u << 18) | (1u << 16))
