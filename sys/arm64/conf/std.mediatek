@@ -13,6 +13,8 @@ options 	FDT
 
 # Ethernet
 device		mtketh			# MediaTek frame engine
+device		etherswitch
+device		mt7531sw		# MT7531 switch on the MDIO bus
 
 # DTBs
 makeoptions	MODULES_EXTRA+="dtb/mediatek"
