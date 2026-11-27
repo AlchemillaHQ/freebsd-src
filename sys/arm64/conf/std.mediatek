@@ -20,5 +20,8 @@ device		mt7986_wdt
 
 options 	FDT
 
+# Ethernet
+device		mtketh			# MediaTek frame engine
+
 # DTBs
 makeoptions	MODULES_EXTRA+="dtb/mediatek"
