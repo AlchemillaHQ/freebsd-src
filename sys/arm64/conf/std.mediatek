@@ -11,5 +11,8 @@ device		uart_ns8250		# ns8250-type UART driver
 
 options 	FDT
 
+# Ethernet
+device		mtketh			# MediaTek frame engine
+
 # DTBs
 makeoptions	MODULES_EXTRA+="dtb/mediatek"
