@@ -16,8 +16,9 @@
  *
  * GMACs connect through the SGMII PCS of SGMIISYS0/1 (syscons, as are the
  * ETHSYS system and reset registers).  Only 2500base-x fixed links are
- * supported so far.  What differs between versions of the frame engine is
- * in struct mtketh_conf.
+ * supported so far.  The devices on the MDIO lines (PHYs, a switch) attach
+ * to an "mtkmdio" child for the "mdio-bus" node.  What differs between
+ * versions of the frame engine is in struct mtketh_conf.
  */
 
 #include <sys/param.h>
@@ -47,6 +48,7 @@
 
 #include <dev/clk/clk.h>
 #include <dev/fdt/fdt_common.h>
+#include <dev/fdt/simplebus.h>
 #include <dev/mii/mii.h>
 #include <dev/mii/miivar.h>
 #include <dev/mii/mii_fdt.h>
@@ -56,6 +58,7 @@
 
 #include <dev/mtketh/if_mtkethreg.h>
 
+#include "mdio_if.h"
 #include "syscon_if.h"
 
 #define	MTKETH_NMACS		2
@@ -144,6 +147,7 @@ struct mtketh_softc {
 	clk_t			*clks;
 	int			nclks;
 	struct mtx		mtx;
+	struct mtx		mdio_mtx;
 	struct callout		tick;
 	struct syscon		*ethsys;
 	struct mtketh_mac	*mac[MTKETH_NMACS];
@@ -189,6 +193,106 @@ struct mtketh_softc {
 
 static void	mtketh_start_locked(struct mtketh_mac *);
 static int	mtketh_tx_reclaim(struct mtketh_softc *);
+
+/* ------------------------------------------------------------- MDIO */
+
+static int
+mtketh_mdio_wait(struct mtketh_softc *sc)
+{
+	int i;
+
+	for (i = 0; i < 10000; i++) {
+		if ((RD4(sc, MAC_PIAC) & PIAC_ACCESS) == 0)
+			return (0);
+		DELAY(1);
+	}
+	return (ETIMEDOUT);
+}
+
+static int
+mtketh_mdio_readreg(device_t dev, int phy, int reg)
+{
+	struct mtketh_softc *sc = device_get_softc(dev);
+	int val;
+
+	mtx_lock(&sc->mdio_mtx);
+	val = -1;
+	if (mtketh_mdio_wait(sc) == 0) {
+		WR4(sc, MAC_PIAC, PIAC_ACCESS | PIAC_START_C22 |
+		    PIAC_CMD_READ | ((phy & 0x1f) << PIAC_ADDR_SHIFT) |
+		    ((reg & 0x1f) << PIAC_REG_SHIFT));
+		if (mtketh_mdio_wait(sc) == 0)
+			val = RD4(sc, MAC_PIAC) & PIAC_DATA_MASK;
+	}
+	mtx_unlock(&sc->mdio_mtx);
+	return (val);
+}
+
+static int
+mtketh_mdio_writereg(device_t dev, int phy, int reg, int val)
+{
+	struct mtketh_softc *sc = device_get_softc(dev);
+	int error;
+
+	mtx_lock(&sc->mdio_mtx);
+	error = mtketh_mdio_wait(sc);
+	if (error == 0) {
+		WR4(sc, MAC_PIAC, PIAC_ACCESS | PIAC_START_C22 |
+		    PIAC_CMD_WRITE | ((phy & 0x1f) << PIAC_ADDR_SHIFT) |
+		    ((reg & 0x1f) << PIAC_REG_SHIFT) | (val & PIAC_DATA_MASK));
+		error = mtketh_mdio_wait(sc);
+	}
+	mtx_unlock(&sc->mdio_mtx);
+	return (error);
+}
+
+/* The MDC rate comes from the "clock-frequency" of the MDIO node. */
+static void
+mtketh_mdio_init(struct mtketh_softc *sc, phandle_t mdio)
+{
+	uint32_t freq;
+
+	freq = 0;
+	OF_getencprop(mdio, "clock-frequency", &freq, sizeof(freq));
+	if (freq == 0)
+		freq = 2500000;
+	MD4(sc, MAC_PPSC, PPSC_MDC_CFG_MASK, PPSC_MDC_TURBO |
+	    (MIN(howmany(25000000, freq), 63) << PPSC_MDC_CFG_SHIFT));
+}
+
+/* The MDIO bus is the only child; it gets the "mdio-bus" node. */
+static void
+mtketh_mdio_add(struct mtketh_softc *sc, phandle_t mdio)
+{
+	struct ofw_bus_devinfo *obd;
+	device_t child;
+
+	obd = malloc(sizeof(*obd), M_DEVBUF, M_WAITOK | M_ZERO);
+	if (ofw_bus_gen_setup_devinfo(obd, mdio) != 0) {
+		free(obd, M_DEVBUF);
+		return;
+	}
+	child = device_add_child(sc->dev, "mtkmdio", DEVICE_UNIT_ANY);
+	device_set_ivars(child, obd);
+	bus_attach_children(sc->dev);
+}
+
+static void
+mtketh_child_deleted(device_t dev, device_t child)
+{
+	struct ofw_bus_devinfo *obd = device_get_ivars(child);
+
+	if (obd != NULL) {
+		ofw_bus_gen_destroy_devinfo(obd);
+		free(obd, M_DEVBUF);
+	}
+}
+
+static const struct ofw_bus_devinfo *
+mtketh_get_devinfo(device_t dev, device_t child)
+{
+	return (device_get_ivars(child));
+}
 
 /* -------------------------------------------------------------- DMA */
 
@@ -1325,8 +1429,11 @@ mtketh_detach(device_t dev)
 {
 	struct mtketh_softc *sc = device_get_softc(dev);
 	struct mtketh_mac *mac;
-	int i;
+	int error, i;
 
+	error = bus_generic_detach(dev);
+	if (error != 0)
+		return (error);
 	MTKETH_LOCK(sc);
 	for (i = 0; i < MTKETH_NMACS; i++) {
 		if (sc->mac[i] != NULL)
@@ -1362,6 +1469,7 @@ mtketh_detach(device_t dev)
 	}
 	if (sc->res != NULL)
 		bus_release_resource(dev, sc->res);
+	mtx_destroy(&sc->mdio_mtx);
 	mtx_destroy(&sc->mtx);
 	return (0);
 }
@@ -1374,7 +1482,7 @@ mtketh_attach(device_t dev)
 	    mtketh_intr_rx };
 	struct mtketh_softc *sc = device_get_softc(dev);
 	struct mtketh_mac *mac;
-	phandle_t node, child;
+	phandle_t node, child, mdio;
 	pcell_t id;
 	int error, i, rid;
 
@@ -1383,6 +1491,7 @@ mtketh_attach(device_t dev)
 	    ofw_bus_search_compatible(dev, compat_data)->ocd_data;
 	node = ofw_bus_get_node(dev);
 	mtx_init(&sc->mtx, device_get_nameunit(dev), NULL, MTX_DEF);
+	mtx_init(&sc->mdio_mtx, "mtketh mdio", NULL, MTX_DEF);
 	callout_init_mtx(&sc->tick, &sc->mtx, 0);
 
 	rid = 0;
@@ -1416,6 +1525,9 @@ mtketh_attach(device_t dev)
 	/* Start from a known state, whatever the boot loader left running. */
 	mtketh_fe_reset(sc);
 	sc->conf->init(sc);
+	mdio = ofw_bus_find_child(node, "mdio-bus");
+	if (mdio > 0)
+		mtketh_mdio_init(sc, mdio);
 	/* As MediaTek sets it up; frames without the special tag pass. */
 	MD4(sc, CDMQ_IG_CTRL, 0, CDMQ_STAG_EN);
 	WR4(sc, CDMP_EG_CTRL, 0);	/* VLAN tags stay in the frame */
@@ -1483,6 +1595,8 @@ mtketh_attach(device_t dev)
 			device_printf(dev, "GMAC%d: 2500base-x fixed link%s\n",
 			    i, mac->pause ? ", pause" : "");
 	}
+	if (mdio > 0 && ofw_bus_node_status_okay(mdio))
+		mtketh_mdio_add(sc, mdio);
 	return (0);
 fail:
 	mtketh_detach(dev);
@@ -1511,6 +1625,18 @@ static device_method_t mtketh_methods[] = {
 	DEVMETHOD(device_attach,	mtketh_attach),
 	DEVMETHOD(device_detach,	mtketh_detach),
 	DEVMETHOD(device_shutdown,	mtketh_shutdown),
+
+	DEVMETHOD(bus_child_deleted,	mtketh_child_deleted),
+
+	DEVMETHOD(mdio_readreg,		mtketh_mdio_readreg),
+	DEVMETHOD(mdio_writereg,	mtketh_mdio_writereg),
+
+	DEVMETHOD(ofw_bus_get_devinfo,	mtketh_get_devinfo),
+	DEVMETHOD(ofw_bus_get_compat,	ofw_bus_gen_get_compat),
+	DEVMETHOD(ofw_bus_get_model,	ofw_bus_gen_get_model),
+	DEVMETHOD(ofw_bus_get_name,	ofw_bus_gen_get_name),
+	DEVMETHOD(ofw_bus_get_node,	ofw_bus_gen_get_node),
+	DEVMETHOD(ofw_bus_get_type,	ofw_bus_gen_get_type),
 	DEVMETHOD_END
 };
 
@@ -1520,3 +1646,57 @@ static DEFINE_CLASS_0(mtketh, mtketh_driver, mtketh_methods,
 DRIVER_MODULE(mtketh, simplebus, mtketh_driver, NULL, NULL);
 MODULE_DEPEND(mtketh, ether, 1, 1, 1);
 SIMPLEBUS_PNP_INFO(compat_data);
+
+/*
+ * The "mdio-bus" child: a bus for the devices on the MDIO lines, found by
+ * their device tree nodes.  Not an "mdio" bus: mdioproxy claims every
+ * unnamed child of those.
+ */
+static int
+mtketh_mdio_probe(device_t dev)
+{
+	device_set_desc(dev, "MediaTek Ethernet MDIO bus");
+	return (BUS_PROBE_DEFAULT);
+}
+
+static int
+mtketh_mdio_attach(device_t dev)
+{
+	phandle_t node, child;
+
+	node = ofw_bus_get_node(dev);
+	simplebus_init(dev, node);
+	for (child = OF_child(node); child > 0; child = OF_peer(child)) {
+		if (OF_hasprop(child, "reg"))
+			simplebus_add_device(dev, child, 0, NULL,
+			    DEVICE_UNIT_ANY, NULL);
+	}
+	bus_attach_children(dev);
+	return (0);
+}
+
+static int
+mtketh_mdio_bus_readreg(device_t dev, int phy, int reg)
+{
+	return (MDIO_READREG(device_get_parent(dev), phy, reg));
+}
+
+static int
+mtketh_mdio_bus_writereg(device_t dev, int phy, int reg, int val)
+{
+	return (MDIO_WRITEREG(device_get_parent(dev), phy, reg, val));
+}
+
+static device_method_t mtketh_mdio_methods[] = {
+	DEVMETHOD(device_probe,		mtketh_mdio_probe),
+	DEVMETHOD(device_attach,	mtketh_mdio_attach),
+
+	DEVMETHOD(mdio_readreg,		mtketh_mdio_bus_readreg),
+	DEVMETHOD(mdio_writereg,	mtketh_mdio_bus_writereg),
+	DEVMETHOD_END
+};
+
+DEFINE_CLASS_1(mtkmdio, mtketh_mdio_driver, mtketh_mdio_methods, 0,
+    simplebus_driver);
+
+DRIVER_MODULE(mtkmdio, mtketh, mtketh_mdio_driver, NULL, NULL);
