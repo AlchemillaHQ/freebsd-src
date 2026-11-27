@@ -483,6 +483,8 @@ dev/mmc/host/dwmmc_hisi.c			optional dwmmc dwmmc_hisi fdt
 dev/mmc/host/dwmmc_rockchip.c			optional dwmmc rk_dwmmc fdt
 dev/mmc/host/mtk_msdc.c				optional mtk_msdc mmc fdt | mtk_msdc mmccam fdt
 
+dev/mtketh/if_mtketh.c				optional mtketh fdt mii syscon
+
 dev/neta/if_mvneta_fdt.c			optional neta fdt
 dev/neta/if_mvneta.c				optional neta mdio mii fdt
 
