@@ -102,6 +102,7 @@ device		ice_ddp		# Intel 800 Series DDP Package
 
 # Etherswitch devices
 device		e6000sw		# Marvell mv88e6085 based switches
+device		mt7531sw	# MediaTek MT7531 switch
 
 # Storage
 # Broadcom MPT Fusion, version 4, is 64-bit only
