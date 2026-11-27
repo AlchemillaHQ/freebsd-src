@@ -28,6 +28,7 @@
 #define	PSE_IQ_REV(n)		(0x0140 + ((n) - 1) * 4)	/* n = 1..8 */
 #define	PSE_OQ_TH(n)		(0x0160 + ((n) - 1) * 4)	/* n = 1..8 */
 #define	CDMP_EG_CTRL		0x0404
+#define	 CDMP_EG_VLAN_STRIP	(1u << 0)	/* tags into rxd2/rxd3 */
 #define	CDMQ_IG_CTRL		0x1400
 #define	 CDMQ_STAG_EN		(1u << 0)
 #define	GDM2_THRES		0x1530
@@ -176,7 +177,9 @@ struct mtketh_txd {
 #define	 TXD4_SWC		(1u << 30)
 #define	 TXD4_QID(x)		(((x) & 0x3f) << 16)
 #define	 TXD4_FPORT(x)		(((x) & 0xf) << 8)	/* 1 GDM1, 2 GDM2 */
+#define	 TXD5_TSO		(1u << 31)	/* MSS in the TCP checksum */
 #define	 TXD5_CSUM		(7u << 28)
+#define	 TXD6_INS_VLAN		(1u << 16)
 
 /* Receive descriptor (PDMA, legacy layout): 4 words. */
 struct mtketh_rxd {
@@ -189,6 +192,8 @@ struct mtketh_rxd {
 #define	 RXD2_LS0		(1u << 30)
 #define	 RXD2_PLEN0(x)		(((x) & 0x3fff) << 16)
 #define	 RXD2_GET_PLEN0(x)	(((x) >> 16) & 0x3fff)
+#define	 RXD2_VTAG		(1u << 15)	/* VLAN tag stripped */
+#define	 RXD3_TCI(x)		((x) & 0xffff)
 #define	 RXD4_SPORT(x)		(((x) >> 19) & 0x7)	/* 1 GDM1, 2 GDM2 */
 #define	 RXD4_SPECIAL_TAG	(1u << 22)
 #define	 RXD4_L4_VALID		(1u << 24)
