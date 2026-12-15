@@ -10,6 +10,12 @@ SRCS+=	acpi_if.h bus_if.h device_if.h pci_if.h pcib_if.h vnode_if.h
 CFLAGS+= -DVMM_KEEP_STATS
 CFLAGS+= -I${SRCTOP}/sys/${MACHINE}/vmm
 
+.if defined(VMM_COV)
+# Experimental block coverage; see vmm_cov.c.
+CFLAGS+= -fsanitize-coverage=trace-pc
+SRCS+=	vmm_cov.c
+.endif
+
 # generic vmm support
 .PATH: ${SRCTOP}/sys/dev/vmm ${SRCTOP}/sys/${MACHINE}/vmm
 
@@ -166,6 +172,17 @@ SRCS+=	vmm_aplic.c	\
 	vmm_switch.S	\
 	vmm_vtimer.c
 
+.endif
+
+.if defined(VMM_COV)
+# The hook must not call itself, and the VHE world switch runs with the
+# guest's state loaded.
+vmm_cov.o: vmm_cov.c
+	${CC} -c ${NOSAN_CFLAGS} ${.IMPSRC} -o ${.TARGET}
+.if ${MACHINE_CPUARCH} == "aarch64"
+vmm_vhe.o: vmm_vhe.c vmm_hyp.c
+	${CC} -c ${NOSAN_CFLAGS} ${.IMPSRC} -o ${.TARGET}
+.endif
 .endif
 
 .include <bsd.kmod.mk>

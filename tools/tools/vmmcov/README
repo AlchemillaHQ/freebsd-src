@@ -1,0 +1,31 @@
+Experimental basic block coverage for vmm.ko (amd64 and arm64).
+
+Build vmm.ko with the hook in sys/modules/vmm/vmm_cov.c, against the
+running kernel's build directory, and load it in place of the stock module:
+
+	cd sys/modules/vmm
+	make -DVMM_COV DEBUG_FLAGS=-g KERNBUILDDIR=/usr/obj/.../sys/GENERIC
+	kldunload vmm
+	kldload $(make -V .OBJDIR)/vmm.ko
+
+Run the tests, then save what the module recorded:
+
+	{ echo "anchor $(sysctl -n debug.vmm_cov.anchor)"
+	  echo "overflow $(sysctl -n debug.vmm_cov.overflow)"
+	  sysctl -b debug.vmm_cov.pcs | od -An -v -tx8; } > vmm.dump
+
+Map it to source with the module that was loaded:
+
+	cov-report.py --elf vmm.ko.full --arch arm64 --out report vmm.dump
+
+amd64 modules are relocatable objects, which llvm-symbolizer can't use, so
+link a copy first:
+
+	ld.lld -e 0 --unresolved-symbols=ignore-all -o vmm.elf vmm.ko.full
+	cov-report.py --elf vmm.elf --arch amd64 --out report vmm.dump
+
+report/coverage.txt lists, per source file, the instrumented blocks, source
+lines and functions that ran; coverage.json has the same data plus the
+functions that never ran.  Dumps from several runs of the same module can
+be given together.  On arm64 the EL2 world switch code (vmm_vhe.c and the
+nVHE blob) is not instrumented.
