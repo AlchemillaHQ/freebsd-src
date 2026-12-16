@@ -29,3 +29,19 @@ lines and functions that ran; coverage.json has the same data plus the
 functions that never ran.  Dumps from several runs of the same module can
 be given together.  On arm64 the EL2 world switch code (vmm_vhe.c and the
 nVHE blob) is not instrumented.
+
+syscov-report.py does the same for the per-file bitmaps of a kernel built
+with "options COVERAGE" and "options SYSCOV".  Give it the dump and the
+.full files from the build directory for the kernel and any modules of
+interest:
+
+	sysctl -b kern.syscov.bitmap > syscov.out
+	syscov-report.py --arch amd64 --out report --lcov syscov.info \
+	    --dump syscov.out kernel.full vmm.ko.full
+
+It works for modules loaded by kldload or by the loader.  --lcov writes a
+tracefile for genhtml.  --html writes one page with every reported source
+file marked line by line; give it just the modules of interest, e.g.
+
+	syscov-report.py --arch amd64 --out report --html vmm.html \
+	    --dump syscov.out vmm.ko.full
