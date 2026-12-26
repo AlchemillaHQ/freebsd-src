@@ -375,6 +375,7 @@ MAN=	aac.4 \
 	mrsas.4 \
 	msdosfs.4 \
 	msk.4 \
+	mt7531sw.4 \
 	mtio.4 \
 	mtkswitch.4 \
 	multicast.4 \
