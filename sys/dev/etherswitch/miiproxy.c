@@ -341,7 +341,7 @@ mdioproxy_probe(device_t dev)
 {
 	device_set_desc(dev, "MII/MDIO proxy, MDIO side");
 
-	return (BUS_PROBE_SPECIFIC);
+	return (BUS_PROBE_NOWILDCARD);
 }
 
 static int
