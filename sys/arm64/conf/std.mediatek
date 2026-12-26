@@ -14,5 +14,8 @@ device		mtk_msdc		# MediaTek SD/MMC controller
 
 options 	FDT
 
+# Ethernet
+device		mtketh			# MediaTek frame engine
+
 # DTBs
 makeoptions	MODULES_EXTRA+="dtb/mediatek"

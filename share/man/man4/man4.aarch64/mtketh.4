@@ -1,0 +1,82 @@
+.\"
+.\" Copyright (c) 2026 Hayzam Sherif <hayzam@FreeBSD.org>
+.\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.Dd December 26, 2026
+.Dt MTKETH 4 aarch64
+.Os
+.Sh NAME
+.Nm mtketh
+.Nd MediaTek Ethernet frame engine driver
+.Sh SYNOPSIS
+.Cd "options SOC_MEDIATEK_MT7986"
+.Cd "device mdio"
+.Cd "device mii"
+.Cd "device syscon"
+.Cd "device mtketh"
+.Sh DESCRIPTION
+The
+.Nm
+driver supports the Ethernet frame engine of MediaTek SoCs.
+The frame engine has two GMACs that share one set of DMA engines; each
+GMAC that the device tree enables is a network interface.
+.Pp
+Only GMACs with a 2500base-x fixed link are supported.
+The link is usually wired to an Ethernet switch, so the media of the
+interface cannot be changed and its status is that of the link to the
+switch, not of a cable.
+.Pp
+The driver supports these offloads, which
+.Xr ifconfig 8
+can turn on and off:
+.Bl -bullet -compact
+.It
+TCP and UDP checksums over IPv4 and IPv6, and the IPv4 header checksum
+.It
+TCP segmentation (TSO) over IPv4 and IPv6
+.It
+VLAN tag insertion and stripping
+.El
+.Pp
+Receive checksum offload is one setting for IPv4 and IPv6, and VLAN tag
+stripping is one setting for both GMACs.
+With receive checksum offload on, the hardware drops frames with a bad
+checksum.
+.Sh HARDWARE
+The
+.Nm
+driver supports the frame engine of the following SoCs:
+.Pp
+.Bl -bullet -compact
+.It
+MediaTek MT7986 (Filogic 830)
+.El
+.Sh SYSCTL VARIABLES
+The following read-only variables count events since the driver
+attached:
+.Bl -tag -width indent
+.It Va dev.mtketh.%d.mac%d
+The hardware counters of a GMAC, updated once a second.
+.It Va dev.mtketh.%d.rx_nombuf
+Received frames dropped for lack of mbufs.
+.It Va dev.mtketh.%d.rx_badport
+Received frames from an unknown port.
+.It Va dev.mtketh.%d.rx_badlen
+Received frames with a bad length.
+.It Va dev.mtketh.%d.tx_defrag
+Transmitted packets collapsed into fewer buffers.
+.It Va dev.mtketh.%d.tx_minseg
+Transmitted packets copied because a buffer was too short for the
+hardware.
+.El
+.Sh SEE ALSO
+.Xr vlan 4 ,
+.Xr ifconfig 8
+.Sh HISTORY
+The
+.Nm
+driver first appeared in
+.Fx 16.0 .
+.Sh AUTHORS
+.An Hayzam Sherif Aq Mt hayzam@FreeBSD.org
