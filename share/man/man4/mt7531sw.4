@@ -1,0 +1,78 @@
+.\"
+.\" Copyright (c) 2026 Hayzam Sherif <hayzam@FreeBSD.org>
+.\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.Dd December 26, 2026
+.Dt MT7531SW 4
+.Os
+.Sh NAME
+.Nm mt7531sw
+.Nd MediaTek MT7531 Gigabit Ethernet switch driver
+.Sh SYNOPSIS
+.Cd "device gpio"
+.Cd "device miibus"
+.Cd "device etherswitch"
+.Cd "device mt7531sw"
+.Sh DESCRIPTION
+The
+.Nm
+driver supports the MediaTek MT7531 Ethernet switch on an MDIO bus, such
+as the one of
+.Xr mtketh 4 .
+The switch has seven ports: ports 0 to 4 have internal 10/100/1000
+Mbit/s PHYs, and ports 5 and 6 are 2.5 Gbit/s SGMII interfaces.
+On the MT7531BE, port 5 is a 1 Gbit/s RGMII interface instead.
+Ports 5 and 6 can be CPU ports, which connect the switch to the network
+interfaces of the SoC.
+The device tree says which ones are, and how they are connected; only
+fixed links are supported, in 2500base-x or, for RGMII, at 1000 Mbit/s.
+.Pp
+The switch forwards by 802.1Q VLAN.
+After attach, every port is an untagged member of VLAN 1, so it works as
+a plain switch.
+.Xr etherswitchcfg 8
+shows and changes the ports and the VLANs.
+There are 16 VLAN groups, each with any VLAN ID that no other group
+uses; group 0 starts as VLAN 1.
+.Sh HARDWARE
+The
+.Nm
+driver supports the following Ethernet switch controllers:
+.Pp
+.Bl -bullet -compact
+.It
+MediaTek MT7531AE (ports 5 and 6 both SGMII)
+.It
+MediaTek MT7531BE (port 5 RGMII, port 6 SGMII)
+.El
+.Sh FILES
+.Bl -tag -width ".Pa /dev/etherswitch%d" -compact
+.It Pa /dev/etherswitch%d
+.Xr etherswitch 4
+device nodes
+.El
+.Sh EXAMPLES
+Move port 0 to VLAN 2, with the CPU port 6 as a tagged member, and
+create an interface for it on
+.Li mtketh0 .
+The other ports stay in VLAN 1:
+.Bd -literal -offset indent
+# etherswitchcfg vlangroup0 vlan 1 members 1,2,3,4,5,6
+# etherswitchcfg vlangroup1 vlan 2 members 0,6t port0 pvid 2
+# ifconfig vlan2 create vlan 2 vlandev mtketh0
+.Ed
+.Sh SEE ALSO
+.Xr etherswitch 4 ,
+.Xr mtketh 4 ,
+.Xr vlan 4 ,
+.Xr etherswitchcfg 8
+.Sh HISTORY
+The
+.Nm
+driver first appeared in
+.Fx 16.0 .
+.Sh AUTHORS
+.An Hayzam Sherif Aq Mt hayzam@FreeBSD.org
+.Sh CAVEATS
+Port 5 or 6 is only supported as a CPU port; otherwise it stays down.

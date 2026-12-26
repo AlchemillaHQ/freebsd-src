@@ -23,9 +23,10 @@ The frame engine has two GMACs that share one set of DMA engines; each
 GMAC that the device tree enables is a network interface.
 .Pp
 Only GMACs with a 2500base-x fixed link are supported.
-The link is usually wired to an Ethernet switch, so the media of the
-interface cannot be changed and its status is that of the link to the
-switch, not of a cable.
+The link is usually wired to an Ethernet switch, such as the one
+.Xr mt7531sw 4
+drives, so the media of the interface cannot be changed and its status
+is that of the link to the switch, not of a cable.
 .Pp
 The driver supports these offloads, which
 .Xr ifconfig 8
@@ -71,6 +72,7 @@ Transmitted packets copied because a buffer was too short for the
 hardware.
 .El
 .Sh SEE ALSO
+.Xr mt7531sw 4 ,
 .Xr vlan 4 ,
 .Xr ifconfig 8
 .Sh HISTORY
